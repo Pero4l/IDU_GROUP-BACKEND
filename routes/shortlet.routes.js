@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 
-const { shortletUpload: upload, depositClaimPhotos, inspectionEvidence } = require('../middleware/uploadConfig');
+const { shortletUpload: upload, uploadFields, depositClaimPhotos, inspectionEvidence, MAX_LISTING_IMAGES, MAX_LISTING_VIDEOS, MAX_VIDEO_SIZE } = require('../middleware/uploadConfig');
 const { authMiddleware } = require('../middleware/authUserMiddleware');
 const { getLocationMiddleware } = require('../middleware/getLocationMiddleware');
 const { requireProfileCompletion } = require('../middleware/requireProfileCompletion');
@@ -16,18 +16,18 @@ const {
   getShortletReviews, submitShortletReview, getPendingShortletReviews, getHostShortletReviews, respondToShortletReview,
 } = require('../controllers/shortletReview.controller');
 
-// Field caps match the controller rules (10 images alone, or 4 images + 2 videos).
-// The old caps (6 images) made multer reject 7-10 image uploads the controller allows.
-const shortletUploadFields = upload.fields([
-  { name: 'images', maxCount: 10 },
-  { name: 'videos', maxCount: 2 }
-]);
+// Field caps match the controller rules (up to 15 images and up to 2 videos).
+// Upload errors (too many files, wrong type, too big) return 400.
+const shortletUploadFields = uploadFields(upload, [
+  { name: 'images', maxCount: MAX_LISTING_IMAGES },
+  { name: 'videos', maxCount: MAX_LISTING_VIDEOS }
+], { maxFileSizeMB: MAX_VIDEO_SIZE / 1024 / 1024 });
 
 router.post('/post', authMiddleware, requireProfileCompletion, shortletUploadFields, addShortlet);
 router.get('/all', authMiddleware, requireProfileCompletion, seeAllShortlets);
 router.get('/recent', seeRecentShortlets);
 router.get('/get1/:id', authMiddleware, requireProfileCompletion, getShortlet);
-router.put('/update/:id', authMiddleware, requireProfileCompletion, updateShortlet);
+router.put('/update/:id', authMiddleware, requireProfileCompletion, shortletUploadFields, updateShortlet); // JSON or multipart (new images/videos are appended)
 router.delete('/delete/:id', authMiddleware, requireProfileCompletion, deleteShortlet);
 // Bookings
 router.get('/availability/:id', authMiddleware, getShortletAvailability);  // booked ranges for the date picker

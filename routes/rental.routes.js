@@ -1,17 +1,18 @@
 const express = require('express');
 const router = express.Router();
 
-const { rentalUpload: upload } = require('../middleware/uploadConfig');
+const { rentalUpload: upload, uploadFields, MAX_LISTING_IMAGES, MAX_LISTING_VIDEOS, MAX_VIDEO_SIZE } = require('../middleware/uploadConfig');
 const { authMiddleware } = require('../middleware/authUserMiddleware');
 const { getLocationMiddleware } = require('../middleware/getLocationMiddleware');
 const { requireProfileCompletion } = require('../middleware/requireProfileCompletion');
 const { addRental, seeAllRentals, getRental, updateRental, deleteRental, searchRentals, seeRecentRentals, seeRecommendedRentals, getRentedPropertyDetails, getMyRentedProperties } = require('../controllers/rental.controller');
 
 // Define expected file fields and max counts for rental images and videos
-const rentalUploadFields = upload.fields([
-  { name: 'images', maxCount: 6 },
-  { name: 'videos', maxCount: 2 }
-]);
+// Upload errors (too many files, wrong type, too big) return 400
+const rentalUploadFields = uploadFields(upload, [
+  { name: 'images', maxCount: MAX_LISTING_IMAGES },
+  { name: 'videos', maxCount: MAX_LISTING_VIDEOS }
+], { maxFileSizeMB: MAX_VIDEO_SIZE / 1024 / 1024 });
 
 router.post('/post', authMiddleware, requireProfileCompletion, rentalUploadFields, addRental);
 router.get('/all', authMiddleware, requireProfileCompletion, seeAllRentals);
