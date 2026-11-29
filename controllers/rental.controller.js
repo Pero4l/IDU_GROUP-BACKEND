@@ -19,6 +19,7 @@ const cloudinary = require("cloudinary").v2;
 const { v4: uuidv4 } = require("uuid");
 const jwt = require("jsonwebtoken");
 require("dotenv").config();
+const { MAX_LISTING_IMAGES, MAX_LISTING_VIDEOS } = require("../middleware/uploadConfig");
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -175,23 +176,15 @@ async function addRental(req, res) {
         .json({ success: false, message: "Only landlords can add rentals" });
     }
 
-    if (images.length && !videos.length && images.length > 10)
+    // Up to 15 images and up to 2 videos (same rules as shortlets)
+    if (images.length > MAX_LISTING_IMAGES)
       return res
         .status(400)
-        .json({ success: false, message: "Max 10 images allowed" });
-    if (videos.length && !images.length && videos.length > 4)
+        .json({ success: false, message: `Max ${MAX_LISTING_IMAGES} images allowed` });
+    if (videos.length > MAX_LISTING_VIDEOS)
       return res
         .status(400)
-        .json({ success: false, message: "Max 4 videos allowed" });
-    if (
-      images.length &&
-      videos.length &&
-      (images.length > 4 || videos.length > 2)
-    )
-      return res.status(400).json({
-        success: false,
-        message: "When uploading both, max is 4 images + 2 videos",
-      });
+        .json({ success: false, message: `Max ${MAX_LISTING_VIDEOS} videos allowed` });
 
     const parsedInspectionFee = parseInspectionFee(inspectionFee);
     if (parsedInspectionFee.error) {
@@ -483,6 +476,12 @@ async function updateRental(req, res) {
       amenities === undefined
         ? normalizeAmenities(rental.amenities || [])
         : normalizeAmenities(amenities);
+
+    // Same caps as posting: up to 15 images and up to 2 videos
+    if (Array.isArray(images) && images.length > MAX_LISTING_IMAGES)
+      return res.status(400).json({ success: false, message: `Max ${MAX_LISTING_IMAGES} images allowed` });
+    if (Array.isArray(videos) && videos.length > MAX_LISTING_VIDEOS)
+      return res.status(400).json({ success: false, message: `Max ${MAX_LISTING_VIDEOS} videos allowed` });
 
     // Single record update — no transaction needed
     await rental.update({

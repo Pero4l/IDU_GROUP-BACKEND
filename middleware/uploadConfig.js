@@ -6,6 +6,10 @@ const ALLOWED_VIDEO_TYPES = ["video/mp4", "video/quicktime", "video/webm"];
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024; // 5MB
 const MAX_VIDEO_SIZE = 50 * 1024 * 1024; // 50MB
 
+// Per-listing media caps, shared by rental and shortlet posts (routes + controllers)
+const MAX_LISTING_IMAGES = 15;
+const MAX_LISTING_VIDEOS = 2;
+
 // Profile uploads: images only
 const imageUpload = multer({
   storage: multer.memoryStorage(),
@@ -107,4 +111,31 @@ function inspectionEvidence(req, res, next) {
   });
 }
 
-module.exports = { imageUpload, rentalUpload, shortletUpload, depositClaimPhotos, inspectionEvidence };
+// multer.fields() wrapped so every upload problem (too many files, file too big,
+// wrong type, unknown field, malformed form) is a clean 400 with a readable
+// message, instead of reaching the global error handler as a 500 (whose message
+// is hidden in production).
+const PLAIN_FIELD_NAMES = new Set(["images", "videos", "photos"]);
+function uploadFields(upload, fields, { maxFileSizeMB } = {}) {
+  const middleware = upload.fields(fields);
+  return (req, res, next) => {
+    middleware(req, res, (err) => {
+      if (!err) return next();
+      let message = err.message || "Could not read the uploaded files";
+      if (err.code === "LIMIT_FILE_SIZE") {
+        message = maxFileSizeMB ? `Each file must be ${maxFileSizeMB}MB or smaller` : "A file is too large";
+      } else if (err.code === "LIMIT_UNEXPECTED_FILE") {
+        const field = fields.find((f) => f.name === err.field);
+        if (!field) message = `Unexpected file field "${err.field}"`;
+        else if (PLAIN_FIELD_NAMES.has(field.name)) message = `Max ${field.maxCount} ${field.name} allowed`;
+        else message = `Upload at most ${field.maxCount} file(s) in "${field.name}"`;
+      }
+      return res.status(400).json({ success: false, code: "INVALID_UPLOAD", message });
+    });
+  };
+}
+
+module.exports = {
+  imageUpload, rentalUpload, shortletUpload, depositClaimPhotos, inspectionEvidence, uploadFields,
+  MAX_LISTING_IMAGES, MAX_LISTING_VIDEOS, MAX_IMAGE_SIZE, MAX_VIDEO_SIZE,
+};

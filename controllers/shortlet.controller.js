@@ -16,6 +16,7 @@ const { Op } = require('sequelize');
 const cloudinary = require("cloudinary").v2;
 const { v4: uuidv4 } = require("uuid");
 require("dotenv").config();
+const { MAX_LISTING_IMAGES, MAX_LISTING_VIDEOS } = require("../middleware/uploadConfig");
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -43,9 +44,32 @@ function uploadBufferToCloudinary(buffer, mimetype, folder) {
   });
 }
 
+// Best-effort delete of media this app uploaded (shortlets/ folder on our own cloud).
+// URLs from anywhere else are ignored. Never throws — a failed delete only leaves an orphan.
+function destroyCloudinaryUrls(urls) {
+  const cloud = process.env.CLOUDINARY_CLOUD_NAME;
+  return Promise.all((urls || []).map(async (url) => {
+    const m = typeof url === 'string' && url.match(
+      /^https?:\/\/res\.cloudinary\.com\/([^/]+)\/(image|video)\/upload\/(?:v\d+\/)?(shortlets\/.+?)(?:\.[a-z0-9]+)?$/i
+    );
+    if (!m || m[1] !== cloud) return;
+    try {
+      await cloudinary.uploader.destroy(m[3], { resource_type: m[2].toLowerCase() });
+    } catch (error) {
+      logger.warn('Cloudinary delete failed', { url, error: error.message });
+    }
+  }));
+}
+
 // ─────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────
+
+function listingMediaError(imageCount, videoCount) {
+  if (imageCount > MAX_LISTING_IMAGES) return `Max ${MAX_LISTING_IMAGES} images allowed`;
+  if (videoCount > MAX_LISTING_VIDEOS) return `Max ${MAX_LISTING_VIDEOS} videos allowed`;
+  return null;
+}
 
 function parseJsonArray(value) {
   if (value === undefined || value === null) return [];
@@ -262,13 +286,9 @@ async function addShortlet(req, res) {
     if (uploadedImagesList.length === 0) {
       return res.status(400).json({ success: false, message: "At least one image is required" });
     }
-    // Same media rules as rentals: up to 10 images alone, or 4 images + 2 videos together
-    if (uploadedVideosList.length === 0 && uploadedImagesList.length > 10) {
-      return res.status(400).json({ success: false, message: "Max 10 images allowed" });
-    }
-    if (uploadedVideosList.length > 0 && (uploadedImagesList.length > 4 || uploadedVideosList.length > 2)) {
-      return res.status(400).json({ success: false, message: "When uploading both, max is 4 images + 2 videos" });
-    }
+    // Same media rules as rentals: up to 15 images and up to 2 videos
+    const mediaError = listingMediaError(uploadedImagesList.length, uploadedVideosList.length);
+    if (mediaError) return res.status(400).json({ success: false, message: mediaError });
 
     const amenitiesData = parseJsonArray(amenities);
 
@@ -430,7 +450,7 @@ async function updateShortlet(req, res) {
     const {
       rentalModel, propertyType, title, description, bedrooms, bathrooms, livingRooms,
       guestCapacity, furnishingStatus, address, city, area, landmark,
-      amenities, images, videos, coverImage,
+      amenities, images, videos, coverImage, coverImageIndex,
       pricePerNight, cleaningFee, minimumStay, maximumStay,
       availableFrom, availableTo, checkInTime, checkOutTime,
       smokingAllowed, petsAllowed, partiesAllowed, houseRules, status, earlyCheckoutRefundable,
@@ -467,6 +487,32 @@ async function updateShortlet(req, res) {
       return res.status(400).json({ success: false, message: "cautionFee must be an amount of 0 or more (use 0 for no caution fee)" });
     }
 
+    // Media: `images`/`videos` in the body are the existing URLs to keep (omit to keep all);
+    // files uploaded as `images`/`videos` (multipart) are appended after them.
+    const newImageFiles = req.files?.images || [];
+    const newVideoFiles = req.files?.videos || [];
+    const currentImages = shortlet.images || [];
+    const currentVideos = shortlet.videos || [];
+    const keptImages = images !== undefined ? [...new Set(parseJsonArray(images))] : currentImages;
+    const keptVideos = videos !== undefined ? [...new Set(parseJsonArray(videos))] : currentVideos;
+    // `images`/`videos` choose which existing media to keep (and their order); new media must be uploaded as files.
+    if (keptImages.some((u) => !currentImages.includes(u)) || keptVideos.some((u) => !currentVideos.includes(u))) {
+      return res.status(400).json({ success: false, message: "images and videos may only list this listing's existing media. Upload new media as files." });
+    }
+    const mediaChanged = images !== undefined || videos !== undefined || newImageFiles.length > 0 || newVideoFiles.length > 0;
+    const totalImages = keptImages.length + newImageFiles.length;
+    const totalVideos = keptVideos.length + newVideoFiles.length;
+
+    // A shortlet must always keep at least one image (model: images NOT NULL, required on create)
+    if (totalImages === 0) {
+      return res.status(400).json({ success: false, message: "At least one image is required" });
+    }
+    // Same media rules as create, applied to the resulting listing: up to 15 images and up to 2 videos
+    if (mediaChanged) {
+      const mediaError = listingMediaError(totalImages, totalVideos);
+      if (mediaError) return res.status(400).json({ success: false, message: mediaError });
+    }
+
     const updateData = {
       rentalModel: rentalModel || shortlet.rentalModel,
       propertyType: propertyType || shortlet.propertyType,
@@ -493,20 +539,12 @@ async function updateShortlet(req, res) {
       petsAllowed: petsAllowed !== undefined ? toBoolean(petsAllowed) : shortlet.petsAllowed,
       partiesAllowed: partiesAllowed !== undefined ? toBoolean(partiesAllowed) : shortlet.partiesAllowed,
       houseRules: houseRules !== undefined ? houseRules : shortlet.houseRules,
-      images: images !== undefined ? parseJsonArray(images) : shortlet.images,
-      videos: videos !== undefined ? parseJsonArray(videos) : shortlet.videos,
+      images: keptImages,
+      videos: keptVideos,
       status: status || shortlet.status,
       // Only affects new bookings — each booking keeps the choice it was made under.
       earlyCheckoutRefundable: earlyCheckoutRefundable !== undefined ? toBoolean(earlyCheckoutRefundable) : shortlet.earlyCheckoutRefundable,
     };
-
-    // A shortlet must always keep at least one image (model: images NOT NULL, required on create)
-    if (updateData.images.length === 0) {
-      return res.status(400).json({ success: false, message: "At least one image is required" });
-    }
-    // Cover must be one of the listing's images; fall back to the first image
-    const requestedCover = coverImage !== undefined ? coverImage : shortlet.coverImage;
-    updateData.coverImage = updateData.images.includes(requestedCover) ? requestedCover : updateData.images[0];
 
     // Availability dates are only updatable when the new window is valid
     if (availableFrom || availableTo) {
@@ -540,7 +578,54 @@ async function updateShortlet(req, res) {
       }
     }
 
-    await shortlet.update(updateData);
+    // coverImageIndex picks the cover by position in the resulting images list
+    // (kept images first, then new uploads in the order sent) — the only way to
+    // choose a just-uploaded image, whose URL the client doesn't know yet.
+    let coverIndex;
+    if (coverImageIndex !== undefined && coverImageIndex !== '') {
+      coverIndex = Number(coverImageIndex);
+      if (!Number.isInteger(coverIndex) || coverIndex < 0 || coverIndex >= totalImages) {
+        return res.status(400).json({ success: false, message: `coverImageIndex must be a whole number from 0 to ${totalImages - 1}` });
+      }
+    }
+
+    // Upload new media only after every validation passed — Cloudinary is external and
+    // not transactional, so a rejected request never leaves orphaned uploads.
+    let newUrls = [];
+    if (newImageFiles.length || newVideoFiles.length) {
+      const results = await Promise.allSettled([
+        ...newImageFiles.map((img) => uploadBufferToCloudinary(img.buffer, img.mimetype, "shortlets/images")),
+        ...newVideoFiles.map((vid) => uploadBufferToCloudinary(vid.buffer, vid.mimetype, "shortlets/videos")),
+      ]);
+      newUrls = results.filter((r) => r.status === 'fulfilled').map((r) => r.value.secure_url);
+      if (results.some((r) => r.status === 'rejected')) {
+        await destroyCloudinaryUrls(newUrls); // don't leave half of a failed batch behind
+        return res.status(502).json({ success: false, message: "Media upload failed. Please try again." });
+      }
+      const urls = results.map((r) => r.value.secure_url);
+      updateData.images = [...keptImages, ...urls.slice(0, newImageFiles.length)];
+      updateData.videos = [...keptVideos, ...urls.slice(newImageFiles.length)];
+    }
+
+    // Cover must be one of the listing's images; fall back to the first image
+    const requestedCover = coverIndex !== undefined
+      ? updateData.images[coverIndex]
+      : (coverImage !== undefined ? coverImage : shortlet.coverImage);
+    updateData.coverImage = updateData.images.includes(requestedCover) ? requestedCover : updateData.images[0];
+
+    try {
+      await shortlet.update(updateData);
+    } catch (error) {
+      await destroyCloudinaryUrls(newUrls); // the listing never pointed at them
+      throw error;
+    }
+
+    // Saved — now drop the media the host removed. Not awaited: the response doesn't depend on it.
+    const removedMedia = [
+      ...currentImages.filter((u) => !updateData.images.includes(u)),
+      ...currentVideos.filter((u) => !updateData.videos.includes(u)),
+    ];
+    if (removedMedia.length) destroyCloudinaryUrls(removedMedia);
 
     const updatedShortlet = await Shortlets.findByPk(shortlet.id, {
       attributes: [...LIST_ATTRIBUTES, "updatedAt"],
