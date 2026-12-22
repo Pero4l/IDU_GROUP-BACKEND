@@ -70,9 +70,13 @@ async function applyKoboDelta(wallet, deltaKobo, transaction) {
 /**
  * Debits a payer's wallet for a marketplace payment (lock fee, rent, or
  * inspection fee) and splits it between the landlord and the platform.
- * `commissionPercent` is the % the platform keeps — the rest goes to the
- * landlord's wallet. Throws InsufficientBalanceError if the payer can't
- * afford it; nothing is debited in that case.
+ * `commissionPercent` is the % the platform keeps of `commissionBaseAmount`
+ * (which defaults to `amount`) — the rest of `amount` goes to the landlord's
+ * wallet. Passing a smaller `commissionBaseAmount` lets a split apply to a
+ * specific fee only (e.g. `PLATFORM_RENT_COMMISSION_PERCENT` on the broker /
+ * agent fee `brokeFee`, leaving the basic rent untouched).
+ * Throws InsufficientBalanceError if the payer can't afford it; nothing is
+ * debited in that case.
  *
  * If the landlord has no wallet (or theirs is inactive), their share simply
  * isn't credited to anyone — it's logged, not blocking, rather than failing
@@ -87,11 +91,13 @@ async function applyKoboDelta(wallet, deltaKobo, transaction) {
  * `meta` is merged into the ledger rows' meta (e.g. { rental_id }).
  *
  * `commissionPercent` comes from .env for lock / rent / inspection fees.
+ * For rent, it is applied to `brokeFee` (the agent fee) rather than the
+ * basic rent; renewals have no agent fee, so no commission is taken.
  * Shortlet bookings don't split here at all: they pass no landlord, so the
  * platform holds the full amount, and the host is paid later by
  * utils/shortletSettlement.js using the admin-set per-landlord commission.
  */
-async function chargeMarketplacePayment({ payerUserId, landlordUserId, amount, commissionPercent, type, narration, meta, applyEffects }) {
+async function chargeMarketplacePayment({ payerUserId, landlordUserId, amount, commissionPercent, commissionBaseAmount, type, narration, meta, applyEffects }) {
   const amountKobo = toKobo(amount);
   // Non-numeric input parses to NaN, and `NaN <= 0` is false — so the sign
   // check alone would let it through and only fail later, deeper in. Reject it
@@ -101,6 +107,12 @@ async function chargeMarketplacePayment({ payerUserId, landlordUserId, amount, c
   }
   const rawPct = Number(commissionPercent);
   const pct = Number.isFinite(rawPct) ? Math.min(100, Math.max(0, rawPct)) : 0;
+  // The base the commission % is calculated on. Defaults to the full charged
+  // amount for lock / inspection fees, and can be narrowed to a single fee
+  // (the broker fee) for rent. Never larger than what the payer was charged.
+  const baseKobo = commissionBaseAmount === undefined
+    ? amountKobo
+    : Math.min(Math.max(toKobo(commissionBaseAmount) || 0, 0), amountKobo);
 
   // Anything the payer owes from a past refund is taken first — committed on
   // its own, so it stands even if this payment then fails.
@@ -134,10 +146,14 @@ async function chargeMarketplacePayment({ payerUserId, landlordUserId, amount, c
 
     const landlordWallet = landlordUserId ? walletsByUser[landlordUserId] : null;
     const landlordIsPayable = !!landlordWallet && landlordWallet.status === 'ACTIVE' && landlordUserId !== payerUserId;
-    // Exact kobo: the landlord's share is rounded to a kobo and the platform
-    // keeps the remainder, so split parts always sum to the charged amount.
-    const shareKobo = landlordIsPayable ? Math.round(amountKobo * (100 - pct) / 100) : 0;
-    const platformKobo = amountKobo - shareKobo;
+    // Exact kobo: the platform keeps `pct`% of the commission base (rounded to
+    // a kobo), and the landlord gets everything else, so the split parts always
+    // sum to the charged amount. With no payable landlord, the platform holds
+    // the full amount as before.
+    const platformKobo = landlordIsPayable
+      ? Math.min(amountKobo, Math.round(baseKobo * pct / 100))
+      : amountKobo;
+    const shareKobo = amountKobo - platformKobo;
 
     await applyKoboDelta(payerWallet, -amountKobo, t);
 
@@ -147,7 +163,7 @@ async function chargeMarketplacePayment({ payerUserId, landlordUserId, amount, c
 
     // Caller-supplied `meta` (e.g. { rental_id }) is stored on both ledger rows
     // so the payment can be traced back to what it paid for.
-    const splitMeta = { ...(meta || {}), commissionPercent: pct, landlordShare: shareKobo / 100, platformShare: platformKobo / 100 };
+    const splitMeta = { ...(meta || {}), commissionPercent: pct, commissionBase: baseKobo / 100, landlordShare: shareKobo / 100, platformShare: platformKobo / 100 };
 
     await WalletTransactions.create({
       wallet_id: payerWallet.id,
