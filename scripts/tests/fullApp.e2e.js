@@ -450,7 +450,7 @@ async function main() {
   check('pay rent: price + fees (₦120,000) charged', r.status === 200 && r.body.message === 'Rent paid and property rented successfully' && r.body.walletBalance === '73000.00' && r.body.data.booked === true && r.body.paymentKind === 'initial' && r.body.amountCharged === 120000, r.body);
   const firstTenancy = r.body.tenancy;
   check('pay rent: tenancy starts now and ends in 1 year', !!firstTenancy?.id && Math.abs(new Date(firstTenancy.endDate) - new Date(firstTenancy.startDate) - 365 * 864e5) <= 864e5, firstTenancy);
-  check('rent split from .env (20% platform): landlord +₦96,000', Number((await db.Wallet.findOne({ where: { user_id: landlord.id } })).balance) - rentLL === 96000);
+  check('rent split from .env (20% of ₦5,000 broker fee = ₦1,000 platform): landlord +₦119,000', Number((await db.Wallet.findOne({ where: { user_id: landlord.id } })).balance) - rentLL === 119000);
   check('rental status → rented', (await db.Rentals.findByPk(rental.id)).status === 'rented');
   r = await api('POST', '/progress/rent/pay', { as: landlord, body: { rental_id: rental.id } });
   check('someone else pays for rented property → 400 already rented', r.status === 400 && r.body.message === 'This property has already been rented' && r.body.code === 'ALREADY_RENTED', r.body);
@@ -459,7 +459,7 @@ async function main() {
   let rd = r.body.data;
   check('rented details → 200 with property, tenant, tenancy, transaction', r.status === 200 && rd.property.id === rental.id && rd.property.status === 'rented' && rd.tenant?.id === tenant.id && rd.tenancy.status === 'active' && rd.tenancy.id === firstTenancy.id && !!rd.tenancy.startDate, r.body);
   check('rented details: basicRent ₦100,000/yearly separate from ₦120,000 initial package', rd?.property.basicRent === '100000.00' && rd.property.priceType === 'yearly' && rd.property.totalInitialPayment === 120000 && rd.tenancy.renewalAmount === 100000, rd?.property);
-  check('rented details: transaction ref + amount paid ₦120,000 + landlord share ₦96,000', rd?.transaction?.reference?.startsWith('RENTULO-HOUSERENT-') && rd.transaction.amountPaid === 120000 && rd.transaction.landlordShare === 96000 && rd.transaction.paymentStatus === 'paid' && rd.transaction.paymentKind === 'initial' && rd.payments.length === 1, rd);
+  check('rented details: transaction ref + amount paid ₦120,000 + landlord share ₦119,000 / platform ₦1,000', rd?.transaction?.reference?.startsWith('RENTULO-HOUSERENT-') && rd.transaction.amountPaid === 120000 && rd.transaction.landlordShare === 119000 && rd.transaction.platformShare === 1000 && rd.transaction.paymentStatus === 'paid' && rd.transaction.paymentKind === 'initial' && rd.payments.length === 1, rd);
   r = await api('GET', `/rental/rented/${rental.slug}`, { as: landlord });
   check('rented details by slug → 200', r.status === 200 && r.body.data.property.id === rental.id, r.body);
   r = await api('GET', `/rental/rented/${rental.id}`, { as: tenant });
@@ -481,7 +481,7 @@ async function main() {
   r = await api('POST', '/progress/rent/pay', { as: tenant, body: { rental_id: rental.id } });
   check('renewal → 200, only basic rent ₦100,000 charged', r.status === 200 && r.body.message === 'Rent renewed successfully' && r.body.paymentKind === 'renewal' && r.body.amountCharged === 100000 && r.body.walletBalance === '73000.00', r.body);
   check('renewal extends the same tenancy by 1 year', r.body.tenancy?.id === firstTenancy.id && Math.abs(new Date(r.body.tenancy.endDate) - new Date(firstTenancy.endDate) - 365 * 864e5) <= 864e5, r.body.tenancy);
-  check('renewal split (20% platform): landlord +₦80,000', Number((await db.Wallet.findOne({ where: { user_id: landlord.id } })).balance) - renewLL === 80000);
+  check('renewal split (no broker fee → no commission): landlord +₦100,000', Number((await db.Wallet.findOne({ where: { user_id: landlord.id } })).balance) - renewLL === 100000);
   r = await api('POST', '/progress/rent/pay', { as: tenant, body: { rental_id: rental.id } });
   check('renew again (already a period ahead) → 400 RENEWAL_TOO_EARLY, nothing charged', r.status === 400 && r.body.code === 'RENEWAL_TOO_EARLY' && Number((await db.Wallet.findOne({ where: { user_id: tenant.id } })).balance) === 73000, r.body);
   r = await api('GET', `/rental/rented/${rental.id}`, { as: landlord });

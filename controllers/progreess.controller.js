@@ -529,6 +529,10 @@ async function payRent(req, res) {
     }
 
     const totalAmount = quote.amount;
+    // PLATFORM_RENT_COMMISSION_PERCENT is a cut of the broker / agent fee
+    // (brokeFee), never a percentage of the basic rent. Renewals charge only
+    // the basic rent, with no agent fee, so no commission is taken there.
+    const commissionBaseAmount = isRenewal ? 0 : (quote.breakdown?.brokeFee ?? 0);
     const tenancyId = isRenewal ? activeTenancy.id : crypto.randomUUID();
 
     let chargeResult;
@@ -538,6 +542,7 @@ async function payRent(req, res) {
         landlordUserId: rental.UserId,
         amount: totalAmount,
         commissionPercent: Number(process.env.PLATFORM_RENT_COMMISSION_PERCENT ?? 100),
+        commissionBaseAmount,
         type: 'house rent',
         narration: isRenewal ? `Rent renewal for "${rental.title}"` : `Rent payment for "${rental.title}"`,
         meta: { rental_id: rental.id, tenancy_id: tenancyId, payment_kind: quote.kind },
